@@ -1,3 +1,8 @@
+## 1.5.43
+
+- `ha-status`: een add-on-update kon dubbel verschijnen (eenmaal via Supervisor's add-on-lijst, eenmaal via de "overige updates"-sectie) omdat Home Assistant de entity_id van een add-on-update-entiteit baseert op de (geslugifyde) add-on NAAM i.p.v. de Supervisor-slug — bv. add-on "Voltagrip EMS" wordt `update.voltagrip_ems_update`. De uitsluitlijst houdt nu ook met deze naam-gebaseerde variant rekening.
+- `ha-status`: stuurt nu ook `location_name` mee (via Core's `/api/config`) — de naam die de gebruiker zelf aan de Home Assistant-installatie heeft gegeven. Zichtbaar in de HA Status-modal in de portal.
+
 ## 1.5.42
 
 - `ha-commands`: een `update_addon`-commando gericht op dit add-on zelf (bv. slug `cs_wg_client`) leidde altijd tot een vals-negatieve time-out — Supervisor vervangt de container die het commando uitvoert namelijk als onderdeel van zo'n zelfupdate, dus die kon nooit normaal terugmelden, ook al was de update zelf gewoon gelukt. Er wordt nu vlak vóór zo'n zelfupdate een marker in `/data` weggeschreven (overleeft de update); de nieuwe container meldt het commando bij zijn eerste poll alsnog als voltooid (met een echte controle of er niet alsnog een update openstaat) i.p.v. dat de portal na 5 minuten "mislukt" toont voor een update die feitelijk prima lukte.

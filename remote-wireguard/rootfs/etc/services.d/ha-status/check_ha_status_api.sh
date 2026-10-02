@@ -70,6 +70,10 @@ OS_INFO=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_A
 SUPERVISOR_INFO=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/supervisor/info" 2>/dev/null || echo '{"data":{}}')
 ADDONS_INFO=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/addons" 2>/dev/null || echo '{"data":{"addons":[]}}')
 RESOLUTION_INFO=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/resolution/info" 2>/dev/null || echo '{"data":{"issues":[],"suggestions":[]}}')
+# Core's eigen /api/config (geen Supervisor-envelope, rechtstreeks Core's REST API) geeft
+# o.a. location_name — de naam die de gebruiker zelf aan deze HA-installatie heeft gegeven.
+CORE_CONFIG=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/core/api/config" 2>/dev/null || echo '{}')
+LOCATION_NAME=$(echo "${CORE_CONFIG}" | jq -r '.location_name // ""')
 
 # Debug logging
 bashio::log.debug "Core info: ${CORE_INFO}"
@@ -77,6 +81,7 @@ bashio::log.debug "OS info: ${OS_INFO}"
 bashio::log.debug "Supervisor info: ${SUPERVISOR_INFO}"
 bashio::log.debug "Addons info: ${ADDONS_INFO}"
 bashio::log.debug "Resolution info: ${RESOLUTION_INFO}"
+bashio::log.debug "Core config: ${CORE_CONFIG}"
 
 # Parse updates (zonder -r voor booleans)
 CORE_UPDATE=$(echo "${CORE_INFO}" | jq '.data.update_available // false')
@@ -113,9 +118,15 @@ ADDON_UPDATES=$(echo "${ADDONS_INFO}" | jq '[
 STATES_INFO=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/core/api/states" 2>/dev/null || echo '[]')
 bashio::log.debug "States info: ${STATES_INFO}"
 
+# Home Assistant genereert de entity_id van een add-on-update-entiteit op basis van de
+# (geslugifyde) add-on NAAM, niet de Supervisor-slug — bv. add-on "Voltagrip EMS" wordt
+# update.voltagrip_ems_update, terwijl de slug iets heel anders kan zijn (met eventueel
+# een repository-hash-prefix). Daarom nemen we beide varianten op in de uitsluitlijst.
 EXCLUDE_ENTITY_IDS=$(echo "${ADDONS_INFO}" | jq '
     ["update.home_assistant_core_update", "update.home_assistant_supervisor_update", "update.home_assistant_operating_system_update"]
     + [(.data.apps // .data.addons // [])[]? | "update." + (.slug | gsub("-"; "_")) + "_update"]
+    + [(.data.apps // .data.addons // [])[]?
+        | "update." + (.name | ascii_downcase | gsub("[^a-z0-9]+"; "_") | gsub("^_+|_+$"; "")) + "_update"]
 ')
 
 OTHER_UPDATES=$(echo "${STATES_INFO}" | jq --argjson exclude "${EXCLUDE_ENTITY_IDS}" '[
@@ -211,6 +222,7 @@ PAYLOAD=$(jq -n \
   --argjson suggestions "${SUGGESTIONS}" \
   --argjson unhealthy "${UNHEALTHY}" \
   --argjson backup_enabled "${BACKUP_ENABLED}" \
+  --arg location_name "${LOCATION_NAME}" \
   '{
     updates: {
       core: (if $core_update then {current: $core_version, latest: $core_latest} else null end),
@@ -225,6 +237,7 @@ PAYLOAD=$(jq -n \
       unhealthy: $unhealthy
     },
     backup_enabled: $backup_enabled,
+    location_name: $location_name,
     timestamp: now
   }')
 
