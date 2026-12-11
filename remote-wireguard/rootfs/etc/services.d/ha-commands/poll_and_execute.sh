@@ -141,54 +141,6 @@ check_disk_space() {
     return 0
 }
 
-# Maakt schijfruimte vrij door lokale backups te verwijderen totdat er weer
-# minimaal MIN_DISK_FREE_GB vrij is. Alleen de eigen 'remote-portal-backup'-
-# backups (die staan ook al in de portal/Drive), oudste eerst; andere backups
-# (pre-update, handmatig, van andere tools) blijven altijd staan. Na elke verwijdering wordt
-# de vrije ruimte opnieuw bepaald, zodat er niet meer wordt weggegooid dan nodig.
-# Zet FREED_MESSAGE met een samenvatting; retourneert 0 als er daarna genoeg
-# ruimte is.
-free_disk_space_with_backups() {
-    local command_id="${1}"
-    local backups_json slugs slug name free deleted=0 deleted_names=""
-    FREED_MESSAGE=""
-
-    backups_json=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/backups" 2>/dev/null)
-    slugs=$(echo "${backups_json}" | jq -r '
-        [(.data.backups // [])[] | select(.name == "remote-portal-backup")]
-        | sort_by(.date)
-        | .[] | "\(.slug)\t\(.name)"' 2>/dev/null)
-
-    if [[ -z "${slugs}" ]]; then
-        FREED_MESSAGE="geen remote-portal-backups gevonden om op te ruimen (andere backups worden bewust niet verwijderd)"
-        return 1
-    fi
-
-    while IFS=$'\t' read -r slug name; do
-        [[ -z "${slug}" ]] && continue
-        bashio::log.warning "HA Commands: te weinig schijfruimte, verwijder backup '${name}' (${slug})"
-        report_heartbeat "${command_id}" "Te weinig schijfruimte — backup '${name}' verwijderen..."
-        if curl -s -o /dev/null -w "%{http_code}" \
-            -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
-            -X DELETE "${SUPERVISOR_API}/backups/${slug}" 2>/dev/null | grep -q '^2'; then
-            deleted=$(( deleted + 1 ))
-            deleted_names="${deleted_names:+${deleted_names}, }${name}"
-        else
-            bashio::log.warning "HA Commands: verwijderen van backup ${slug} mislukt"
-        fi
-
-        if check_disk_space; then
-            free=$(curl -s -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" "${SUPERVISOR_API}/host/info" 2>/dev/null \
-                | jq -r '.data.disk_free // "?"')
-            FREED_MESSAGE="${deleted} backup(s) verwijderd om ruimte te maken (${deleted_names}); nu ${free}GB vrij"
-            return 0
-        fi
-    done <<< "${slugs}"
-
-    FREED_MESSAGE="${deleted} backup(s) verwijderd (${deleted_names}), maar nog steeds te weinig ruimte"
-    return 1
-}
-
 # Haalt entity_id's op die momenteel 'unavailable' of 'unknown' zijn (gesorteerd,
 # één per regel) via de door Supervisor geproxyde Home Assistant Core API.
 # notify.* en device_tracker.* worden bewust overgeslagen: die weerspiegelen of een
@@ -514,19 +466,11 @@ for _ in 1 2 3 4 5; do
 
     EXEC_MESSAGE=""
 
-    # 1) Schijfruimte-check vooraf. Bij een update met te weinig ruimte eerst
-    #    backups opruimen en pas weigeren als dat niet genoeg ruimte oplevert.
-    FREED_MESSAGE=""
+    # 1) Schijfruimte-check vooraf
     if needs_disk_check "${ACTION}" && ! check_disk_space; then
-        LOW_DISK_MESSAGE="${EXEC_MESSAGE}"
-        if [[ "${ACTION}" == update_* ]] && free_disk_space_with_backups "${COMMAND_ID}"; then
-            bashio::log.info "HA Commands: ${FREED_MESSAGE}"
-        else
-            EXEC_MESSAGE="${LOW_DISK_MESSAGE}${FREED_MESSAGE:+ — ${FREED_MESSAGE}}"
-            bashio::log.error "HA Commands: commando ${COMMAND_ID} geweigerd: ${EXEC_MESSAGE}"
-            report_result "${COMMAND_ID}" "error" "${EXEC_MESSAGE}"
-            continue
-        fi
+        bashio::log.error "HA Commands: commando ${COMMAND_ID} geweigerd: ${EXEC_MESSAGE}"
+        report_result "${COMMAND_ID}" "error" "${EXEC_MESSAGE}"
+        continue
     fi
 
     # 2) Snapshot van niet-beschikbare devices/entiteiten vóór de actie
@@ -542,9 +486,6 @@ for _ in 1 2 3 4 5; do
     else
         EXEC_SUCCESS=false
         bashio::log.error "HA Commands: commando ${COMMAND_ID} (${ACTION}) mislukt: ${EXEC_MESSAGE}"
-    fi
-    if [[ -n "${FREED_MESSAGE}" ]]; then
-        EXEC_MESSAGE="${EXEC_MESSAGE} (vooraf: ${FREED_MESSAGE})"
     fi
 
     # 4) Connectiviteit herchecken (wacht tot Core weer up is, vergelijk dan)
